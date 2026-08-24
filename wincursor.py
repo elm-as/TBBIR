@@ -37,6 +37,8 @@ CURSOR_SHOWING = 0x0001
 DI_NORMAL = 0x0003
 BI_RGB = 0
 DIB_RGB_COLORS = 0
+S_OK = 0
+E_ACCESSDENIED = 0x80070005
 
 
 class POINT(ctypes.Structure):
@@ -145,6 +147,8 @@ gdi32.DeleteDC.argtypes = (ctypes.c_void_p,)
 if ctypes.sizeof(ctypes.c_void_p) == 8:
     _get_window_long = user32.GetWindowLongPtrW
     _set_window_long = user32.SetWindowLongPtrW
+    _nom_lire = "GetWindowLongPtrW"
+    _nom_ecrire = "SetWindowLongPtrW"
     _get_window_long.restype = ctypes.c_longlong
     _get_window_long.argtypes = (ctypes.c_void_p, ctypes.c_int)
     _set_window_long.restype = ctypes.c_longlong
@@ -152,6 +156,8 @@ if ctypes.sizeof(ctypes.c_void_p) == 8:
 else:
     _get_window_long = user32.GetWindowLongW
     _set_window_long = user32.SetWindowLongW
+    _nom_lire = "GetWindowLongW"
+    _nom_ecrire = "SetWindowLongW"
     _get_window_long.restype = ctypes.c_long
     _get_window_long.argtypes = (ctypes.c_void_p, ctypes.c_int)
     _set_window_long.restype = ctypes.c_long
@@ -166,26 +172,34 @@ def _verifier(resultat, appel, zero_est_valide=False):
     return resultat
 
 
+def _liberer(fonction, appel, *arguments):
+    try:
+        _verifier(fonction(*arguments), appel)
+    except Exception as erreur:
+        print(f"Avertissement : {appel} impossible : {erreur}", file=sys.stderr)
+
+
 def activer_dpi():
     """À appeler avant pygame, sinon GetCursorPos et la fenêtre divergent sur écran mis à l'échelle."""
     try:
         shcore = ctypes.WinDLL("shcore", use_last_error=True)
         shcore.SetProcessDpiAwareness.restype = ctypes.c_long
         shcore.SetProcessDpiAwareness.argtypes = (ctypes.c_int,)
-        shcore.SetProcessDpiAwareness(2)
+        resultat = shcore.SetProcessDpiAwareness(2) & 0xFFFFFFFF
+        if resultat in (S_OK, E_ACCESSDENIED):
+            return
     except (OSError, AttributeError):
-        try:
-            _verifier(user32.SetProcessDPIAware(), "SetProcessDPIAware")
-        except (OSError, AttributeError) as erreur:
-            print(f"Avertissement : DPI non activé : {erreur}", file=sys.stderr)
+        pass
+    try:
+        _verifier(user32.SetProcessDPIAware(), "SetProcessDPIAware")
+    except (OSError, AttributeError) as erreur:
+        print(f"Avertissement : DPI non activé : {erreur}", file=sys.stderr)
 
 
 def rendre_overlay(hwnd, couleur_cle=(255, 0, 255)):
     """Fenêtre topmost, click-through, absente d'Alt+Tab ; couleur_cle devient transparente."""
-    nom_lire = "GetWindowLongPtrW" if ctypes.sizeof(ctypes.c_void_p) == 8 else "GetWindowLongW"
-    nom_ecrire = "SetWindowLongPtrW" if ctypes.sizeof(ctypes.c_void_p) == 8 else "SetWindowLongW"
     ctypes.set_last_error(0)
-    style = _verifier(_get_window_long(hwnd, GWL_EXSTYLE), nom_lire, zero_est_valide=True)
+    style = _verifier(_get_window_long(hwnd, GWL_EXSTYLE), _nom_lire, zero_est_valide=True)
     ctypes.set_last_error(0)
     _verifier(
         _set_window_long(
@@ -193,7 +207,7 @@ def rendre_overlay(hwnd, couleur_cle=(255, 0, 255)):
             GWL_EXSTYLE,
             style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
         ),
-        nom_ecrire,
+        _nom_ecrire,
         zero_est_valide=True,
     )
     r, g, b = couleur_cle
@@ -263,13 +277,9 @@ def appliquer_curseur_pixels(pixels_bgra, largeur, hauteur, hotspot=(0, 0)):
             _verifier(user32.SetSystemCursor(hcur, ocr), "SetSystemCursor")
         finally:
             if hbm_couleur:
-                try:
-                    _verifier(gdi32.DeleteObject(hbm_couleur), "DeleteObject (couleur)")
-                finally:
-                    if hbm_masque:
-                        _verifier(gdi32.DeleteObject(hbm_masque), "DeleteObject (masque)")
-            elif hbm_masque:
-                _verifier(gdi32.DeleteObject(hbm_masque), "DeleteObject (masque)")
+                _liberer(gdi32.DeleteObject, "DeleteObject (couleur)", hbm_couleur)
+            if hbm_masque:
+                _liberer(gdi32.DeleteObject, "DeleteObject (masque)", hbm_masque)
 
 
 def appliquer_curseur_invisible():
@@ -324,7 +334,8 @@ def capturer_curseur(chemin, taille=96, fond=(24, 24, 32)):
             ),
             "CreateDIBSection",
         )
-        _verifier(bits.value, "bits de CreateDIBSection")
+        if not bits.value:
+            raise RuntimeError("CreateDIBSection n'a fourni aucun pointeur de pixels.")
         ancien = _verifier(gdi32.SelectObject(hdc, hbm), "SelectObject")
 
         b, g, r = fond[2], fond[1], fond[0]
@@ -341,46 +352,10 @@ def capturer_curseur(chemin, taille=96, fond=(24, 24, 32)):
         img.save(chemin)
     finally:
         if hdc and ancien:
-            try:
-                _verifier(gdi32.SelectObject(hdc, ancien), "SelectObject (restauration)")
-            finally:
-                if hbm:
-                    try:
-                        _verifier(gdi32.DeleteObject(hbm), "DeleteObject")
-                    finally:
-                        if hdc:
-                            try:
-                                _verifier(gdi32.DeleteDC(hdc), "DeleteDC")
-                            finally:
-                                if hdc_ecran:
-                                    _verifier(user32.ReleaseDC(None, hdc_ecran), "ReleaseDC")
-                        elif hdc_ecran:
-                            _verifier(user32.ReleaseDC(None, hdc_ecran), "ReleaseDC")
-                elif hdc:
-                    try:
-                        _verifier(gdi32.DeleteDC(hdc), "DeleteDC")
-                    finally:
-                        if hdc_ecran:
-                            _verifier(user32.ReleaseDC(None, hdc_ecran), "ReleaseDC")
-                elif hdc_ecran:
-                    _verifier(user32.ReleaseDC(None, hdc_ecran), "ReleaseDC")
-        elif hbm:
-            try:
-                _verifier(gdi32.DeleteObject(hbm), "DeleteObject")
-            finally:
-                if hdc:
-                    try:
-                        _verifier(gdi32.DeleteDC(hdc), "DeleteDC")
-                    finally:
-                        if hdc_ecran:
-                            _verifier(user32.ReleaseDC(None, hdc_ecran), "ReleaseDC")
-                elif hdc_ecran:
-                    _verifier(user32.ReleaseDC(None, hdc_ecran), "ReleaseDC")
-        elif hdc:
-            try:
-                _verifier(gdi32.DeleteDC(hdc), "DeleteDC")
-            finally:
-                if hdc_ecran:
-                    _verifier(user32.ReleaseDC(None, hdc_ecran), "ReleaseDC")
-        elif hdc_ecran:
-            _verifier(user32.ReleaseDC(None, hdc_ecran), "ReleaseDC")
+            _liberer(gdi32.SelectObject, "SelectObject (restauration)", hdc, ancien)
+        if hbm:
+            _liberer(gdi32.DeleteObject, "DeleteObject", hbm)
+        if hdc:
+            _liberer(gdi32.DeleteDC, "DeleteDC", hdc)
+        if hdc_ecran:
+            _liberer(user32.ReleaseDC, "ReleaseDC", None, hdc_ecran)
