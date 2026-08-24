@@ -21,6 +21,8 @@ os.environ.setdefault("SDL_VIDEO_WINDOW_POS", "0,0")
 
 import pygame
 
+import outils
+
 DOSSIER = Path(__file__).resolve().parent
 COULEUR_CLE = (255, 0, 255)
 
@@ -149,14 +151,15 @@ class Root:
     def apparaitre_au_bord(self):
         marge = self.hauteur
         bord = random.choice(("gauche", "droite", "haut", "bas"))
+        point = outils.point_aleatoire_dans_zone(self.zone, marge)
         if bord == "gauche":
-            self.pos.update(-marge / 2, random.uniform(marge, self.zone.height - marge))
+            self.pos.update(self.zone.left - marge / 2, point.y)
         elif bord == "droite":
-            self.pos.update(self.zone.width + marge / 2, random.uniform(marge, self.zone.height - marge))
+            self.pos.update(self.zone.right + marge / 2, point.y)
         elif bord == "haut":
-            self.pos.update(random.uniform(marge, self.zone.width - marge), -marge / 2)
+            self.pos.update(point.x, self.zone.top - marge / 2)
         else:
-            self.pos.update(random.uniform(marge, self.zone.width - marge), self.zone.height + marge / 2)
+            self.pos.update(point.x, self.zone.bottom + marge / 2)
         self.echelle = 1.0
         self.saut = 0.0
 
@@ -176,18 +179,13 @@ class Root:
             self.regarder(cible)
         self.phase_anim += dt * 12
         # Root peut dépasser un peu des bords à l'apparition, mais pas s'échapper
-        self.pos.x = max(-self.largeur, min(self.zone.width + self.largeur, self.pos.x))
-        self.pos.y = max(-self.hauteur, min(self.zone.height + self.hauteur, self.pos.y))
+        outils.borner_vecteur_dans_zone(self.pos, self.zone, (self.largeur, self.hauteur))
 
     def errer(self, dt):
         self.chrono_errance -= dt
         if self.chrono_errance <= 0 or self.pos.distance_to(self.cible_errance) < 12:
             self.chrono_errance = random.uniform(0.8, 1.6)
-            marge = self.hauteur
-            self.cible_errance = pygame.Vector2(
-                random.uniform(marge, self.zone.width - marge),
-                random.uniform(marge, self.zone.height - marge),
-            )
+            self.cible_errance = outils.point_aleatoire_dans_zone(self.zone, self.hauteur)
         self.marcher_vers(self.cible_errance, dt, vitesse=VITESSE * 0.6)
 
     def machouiller(self, dt):
@@ -202,18 +200,15 @@ class Root:
             return
         frames = self.frames_d if self.vers_la_droite else self.frames_g
         frame = frames[int(self.phase_anim) % len(frames)]
-        w = max(1, int(self.largeur * self.echelle * (1 + 0.12 * self.impulsion)))
-        h = max(1, int(self.hauteur * self.echelle * (1 - 0.10 * self.impulsion)))
-        img = pygame.transform.scale(frame, (w, h))
+        img = outils.redimensionner_surface(
+            frame,
+            self.echelle * (1 + 0.12 * self.impulsion),
+            self.echelle * (1 - 0.10 * self.impulsion),
+        )
         pied_y = self.pos.y + self.hauteur / 2
         ombre = self.ombre
         if self.echelle < 1.0:
-            ombre = pygame.transform.scale(
-                self.ombre,
-                (max(1, int(self.ombre.get_width() * self.echelle)),
-                 max(1, int(self.ombre.get_height() * self.echelle))),
-            )
-            ombre.set_colorkey(COULEUR_CLE)
+            ombre = outils.redimensionner_surface(self.ombre, self.echelle)
         ecran.blit(ombre, ombre.get_rect(center=(self.pos.x, pied_y - 4)))
         ecran.blit(img, img.get_rect(midbottom=(self.pos.x, pied_y - self.saut)))
 
@@ -288,6 +283,14 @@ def principal():
     t = 0.0
     fin_test = None
 
+    def changer_etat(nouvel_etat, message=None, reinitialiser_chrono=False):
+        nonlocal etat, chrono
+        etat = nouvel_etat
+        if reinitialiser_chrono:
+            chrono = 0.0
+        if message is not None:
+            journal(t, message)
+
     if TEST:
         DOSSIER_TEST.mkdir(parents=True, exist_ok=True)
         wc.capturer_curseur(DOSSIER_TEST / "00_entier.png")
@@ -316,14 +319,12 @@ def principal():
                 wc.fixer_position_souris(zone.centerx + 200, zone.centery)
 
         souris = pygame.Vector2(wc.position_souris())
-        souris.x = max(0, min(zone.width, souris.x))
-        souris.y = max(0, min(zone.height, souris.y))
+        outils.borner_vecteur_dans_zone(souris, zone)
 
         if etat == "CHASSE":
             if curseur.visible and root.bouche().distance_to(souris) <= PORTEE_MORSURE:
-                etat = "MANGE"
+                changer_etat("MANGE", "état → MANGE")
                 prochaine_morsure = 0.3
-                journal(t, "état → MANGE")
             else:
                 # vise avec la bouche, pas le ventre
                 root.marcher_vers(souris - (root.bouche() - root.pos), dt)
@@ -331,8 +332,7 @@ def principal():
         elif etat == "MANGE":
             root.regarder(souris)
             if root.bouche().distance_to(souris) > PORTEE_MORSURE * 1.5:
-                etat = "CHASSE"
-                journal(t, "le curseur s'échappe → CHASSE")
+                changer_etat("CHASSE", "le curseur s'échappe → CHASSE")
             else:
                 root.machouiller(dt)
                 prochaine_morsure -= dt
@@ -345,27 +345,21 @@ def principal():
                     if TEST:
                         wc.capturer_curseur(DOSSIER_TEST / f"{morsures:02d}_morsure.png")
                     if fini:
-                        etat = "VICTOIRE"
-                        chrono = 0.0
-                        journal(t, "état → VICTOIRE")
+                        changer_etat("VICTOIRE", "état → VICTOIRE", True)
 
         elif etat == "VICTOIRE":
             chrono += dt
             root.errer(dt)
             root.saut = abs(math.sin(t * 9)) * 12
             if chrono >= DUREE_VICTOIRE:
-                etat = "DISPARITION"
-                chrono = 0.0
-                journal(t, "état → DISPARITION")
+                changer_etat("DISPARITION", "état → DISPARITION", True)
 
         elif etat == "DISPARITION":
             chrono += dt
             root.saut = 0.0
             root.echelle = max(0.0, 1.0 - chrono / DUREE_DISPARITION)
             if root.echelle <= 0:
-                etat = "ABSENT"
-                chrono = 0.0
-                journal(t, "état → ABSENT (écran vide)")
+                changer_etat("ABSENT", "état → ABSENT (écran vide)", True)
 
         elif etat == "ABSENT":
             chrono += dt
@@ -374,8 +368,7 @@ def principal():
                 curseur.reinitialiser()
                 root.apparaitre_au_bord()
                 morsures = 0
-                etat = "CHASSE"
-                journal(t, f"réapparition (cycle {cycles}) → CHASSE")
+                changer_etat("CHASSE", f"réapparition (cycle {cycles}) → CHASSE")
                 if TEST:
                     wc.capturer_curseur(DOSSIER_TEST / "99_restaure.png")
                     fin_test = t + 1.0

@@ -179,16 +179,10 @@ def _marquer_modifie():
         atexit.register(restaurer_curseurs)
 
 
-def appliquer_curseur_pixels(pixels_bgra, largeur, hauteur, hotspot=(0, 0)):
-    """Remplace les curseurs système courants par un bitmap BGRA prémultiplié top-down."""
+def _appliquer_curseurs(creer):
     _marquer_modifie()
     for ocr in OCR_REMPLACES:
-        hbm_couleur = gdi32.CreateBitmap(largeur, hauteur, 1, 32, pixels_bgra)
-        hbm_masque = gdi32.CreateBitmap(largeur, hauteur, 1, 1, None)
-        info = ICONINFO(False, hotspot[0], hotspot[1], hbm_masque, hbm_couleur)
-        hcur = user32.CreateIconIndirect(ctypes.byref(info))
-        gdi32.DeleteObject(hbm_couleur)
-        gdi32.DeleteObject(hbm_masque)
+        hcur = creer()
         if not hcur:
             raise ctypes.WinError(ctypes.get_last_error())
         # SetSystemCursor détruit le handle qu'on lui donne : un par forme.
@@ -196,17 +190,31 @@ def appliquer_curseur_pixels(pixels_bgra, largeur, hauteur, hotspot=(0, 0)):
             raise ctypes.WinError(ctypes.get_last_error())
 
 
+def appliquer_curseur_pixels(pixels_bgra, largeur, hauteur, hotspot=(0, 0)):
+    """Remplace les curseurs système courants par un bitmap BGRA prémultiplié top-down."""
+    def creer():
+        hbm_couleur = gdi32.CreateBitmap(largeur, hauteur, 1, 32, pixels_bgra)
+        hbm_masque = gdi32.CreateBitmap(largeur, hauteur, 1, 1, None)
+        info = ICONINFO(False, hotspot[0], hotspot[1], hbm_masque, hbm_couleur)
+        hcur = user32.CreateIconIndirect(ctypes.byref(info))
+        gdi32.DeleteObject(hbm_couleur)
+        gdi32.DeleteObject(hbm_masque)
+        return hcur
+
+    _appliquer_curseurs(creer)
+
+
 def appliquer_curseur_invisible():
     """Curseur monochrome AND=1/XOR=0 : totalement transparent mais toujours « présent »."""
     taille = 32
     octets = taille * taille // 8
-    _marquer_modifie()
-    for ocr in OCR_REMPLACES:
-        hcur = user32.CreateCursor(None, 0, 0, taille, taille, b"\xff" * octets, b"\x00" * octets)
-        if not hcur:
-            raise ctypes.WinError(ctypes.get_last_error())
-        if not user32.SetSystemCursor(hcur, ocr):
-            raise ctypes.WinError(ctypes.get_last_error())
+
+    def creer():
+        return user32.CreateCursor(
+            None, 0, 0, taille, taille, b"\xff" * octets, b"\x00" * octets
+        )
+
+    _appliquer_curseurs(creer)
 
 
 def restaurer_curseurs():
