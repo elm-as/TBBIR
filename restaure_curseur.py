@@ -4,8 +4,7 @@
 (Équivalent : Paramètres > Bluetooth et appareils > Souris > Paramètres souris supplémentaires.)
 """
 
-import ctypes
+import wincursor as wc
 
-SPI_SETCURSORS = 0x0057
-ctypes.WinDLL("user32").SystemParametersInfoW(SPI_SETCURSORS, 0, None, 0)
+wc.restaurer_curseurs()
 print("Curseurs Windows restaurés.")
