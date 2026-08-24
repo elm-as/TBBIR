@@ -19,7 +19,13 @@ def main() -> None:
     DEST.mkdir(exist_ok=True)
     frames = []
     for i in range(1, 9):
-        img = Image.open(SRC / f"Copie de Root{i}.png").convert("RGBA")
+        chemin = SRC / f"Copie de Root{i}.png"
+        try:
+            img = Image.open(chemin).convert("RGBA")
+        except OSError as erreur:
+            raise RuntimeError(
+                f"Impossible de charger {chemin}. Le dossier art_src/ est requis."
+            ) from erreur
         # Alpha binaire : indispensable pour le colorkey de l'overlay (pas de halo)
         r, g, b, a = img.split()
         a = a.point(lambda v: 255 if v >= 128 else 0)
@@ -27,7 +33,14 @@ def main() -> None:
         frames.append(img)
 
     # Bounding box commune à toutes les frames pour ne pas faire sauter l'animation
-    boxes = [f.getbbox() for f in frames]
+    boxes = []
+    for i, frame in enumerate(frames, start=1):
+        box = frame.getbbox()
+        if box is None:
+            raise ValueError(f"La frame Copie de Root{i}.png est entièrement transparente.")
+        if box[3] <= box[1]:
+            raise ValueError(f"La frame Copie de Root{i}.png a une hauteur nulle.")
+        boxes.append(box)
     gauche = min(b[0] for b in boxes)
     haut = min(b[1] for b in boxes)
     droite = max(b[2] for b in boxes)
@@ -35,6 +48,8 @@ def main() -> None:
 
     largeur = droite - gauche
     hauteur = bas - haut
+    if hauteur <= 0:
+        raise ValueError("La hauteur commune des frames est nulle.")
     echelle = HAUTEUR_CIBLE / hauteur
     taille = (round(largeur * echelle), HAUTEUR_CIBLE)
 
