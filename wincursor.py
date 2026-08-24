@@ -7,7 +7,11 @@ Windows uniquement. Le curseur est restauré via restaurer_curseurs()
 
 import atexit
 import ctypes
+import sys
 from ctypes import wintypes
+
+if sys.platform != "win32":
+    raise RuntimeError("Ce module nécessite Windows.")
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -33,6 +37,8 @@ CURSOR_SHOWING = 0x0001
 DI_NORMAL = 0x0003
 BI_RGB = 0
 DIB_RGB_COLORS = 0
+S_OK = 0
+E_ACCESSDENIED = 0x80070005
 
 
 class POINT(ctypes.Structure):
@@ -86,24 +92,37 @@ user32.CreateCursor.argtypes = (
     ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
     ctypes.c_char_p, ctypes.c_char_p,
 )
+user32.SetSystemCursor.restype = wintypes.BOOL
 user32.SetSystemCursor.argtypes = (ctypes.c_void_p, wintypes.DWORD)
 user32.GetDC.restype = ctypes.c_void_p
 user32.GetDC.argtypes = (ctypes.c_void_p,)
+user32.ReleaseDC.restype = ctypes.c_int
 user32.ReleaseDC.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+user32.GetCursorPos.restype = wintypes.BOOL
+user32.GetCursorPos.argtypes = (ctypes.POINTER(POINT),)
+user32.SetCursorPos.restype = wintypes.BOOL
+user32.SetCursorPos.argtypes = (ctypes.c_int, ctypes.c_int)
 user32.DrawIconEx.argtypes = (
     ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
     ctypes.c_int, ctypes.c_int, wintypes.UINT, ctypes.c_void_p, wintypes.UINT,
 )
+user32.DrawIconEx.restype = wintypes.BOOL
+user32.GetCursorInfo.restype = wintypes.BOOL
 user32.GetCursorInfo.argtypes = (ctypes.POINTER(CURSORINFO),)
 user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+user32.SetProcessDPIAware.restype = wintypes.BOOL
+user32.SetProcessDPIAware.argtypes = ()
+user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
 user32.SetLayeredWindowAttributes.argtypes = (
     ctypes.c_void_p, wintypes.DWORD, ctypes.c_ubyte, wintypes.DWORD,
 )
+user32.SetWindowPos.restype = wintypes.BOOL
 user32.SetWindowPos.argtypes = (
     ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
     ctypes.c_int, ctypes.c_int, wintypes.UINT,
 )
+user32.SystemParametersInfoW.restype = wintypes.BOOL
 user32.SystemParametersInfoW.argtypes = (
     wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT,
 )
@@ -120,12 +139,16 @@ gdi32.CreateDIBSection.argtypes = (
 )
 gdi32.SelectObject.restype = ctypes.c_void_p
 gdi32.SelectObject.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+gdi32.DeleteObject.restype = wintypes.BOOL
 gdi32.DeleteObject.argtypes = (ctypes.c_void_p,)
+gdi32.DeleteDC.restype = wintypes.BOOL
 gdi32.DeleteDC.argtypes = (ctypes.c_void_p,)
 
 if ctypes.sizeof(ctypes.c_void_p) == 8:
     _get_window_long = user32.GetWindowLongPtrW
     _set_window_long = user32.SetWindowLongPtrW
+    _nom_lire = "GetWindowLongPtrW"
+    _nom_ecrire = "SetWindowLongPtrW"
     _get_window_long.restype = ctypes.c_longlong
     _get_window_long.argtypes = (ctypes.c_void_p, ctypes.c_int)
     _set_window_long.restype = ctypes.c_longlong
@@ -133,37 +156,88 @@ if ctypes.sizeof(ctypes.c_void_p) == 8:
 else:
     _get_window_long = user32.GetWindowLongW
     _set_window_long = user32.SetWindowLongW
+    _nom_lire = "GetWindowLongW"
+    _nom_ecrire = "SetWindowLongW"
+    _get_window_long.restype = ctypes.c_long
+    _get_window_long.argtypes = (ctypes.c_void_p, ctypes.c_int)
+    _set_window_long.restype = ctypes.c_long
+    _set_window_long.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_long)
 
 _curseur_modifie = False
+
+
+def _verifier(resultat, appel, zero_est_valide=False):
+    if not resultat and not (zero_est_valide and ctypes.get_last_error() == 0):
+        raise ctypes.WinError(ctypes.get_last_error(), f"Échec de {appel}")
+    return resultat
+
+
+def _liberer(fonction, appel, *arguments):
+    try:
+        _verifier(fonction(*arguments), appel)
+    except Exception as erreur:
+        print(f"Avertissement : {appel} impossible : {erreur}", file=sys.stderr)
 
 
 def activer_dpi():
     """À appeler avant pygame, sinon GetCursorPos et la fenêtre divergent sur écran mis à l'échelle."""
     try:
-        ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
-    except Exception:
-        user32.SetProcessDPIAware()
+        shcore = ctypes.WinDLL("shcore", use_last_error=True)
+        shcore.SetProcessDpiAwareness.restype = ctypes.c_long
+        shcore.SetProcessDpiAwareness.argtypes = (ctypes.c_int,)
+        resultat = shcore.SetProcessDpiAwareness(2) & 0xFFFFFFFF
+        if resultat in (S_OK, E_ACCESSDENIED):
+            return
+    except (OSError, AttributeError):
+        pass
+    try:
+        _verifier(user32.SetProcessDPIAware(), "SetProcessDPIAware")
+    except (OSError, AttributeError) as erreur:
+        print(f"Avertissement : DPI non activé : {erreur}", file=sys.stderr)
 
 
 def rendre_overlay(hwnd, couleur_cle=(255, 0, 255)):
     """Fenêtre topmost, click-through, absente d'Alt+Tab ; couleur_cle devient transparente."""
-    style = _get_window_long(hwnd, GWL_EXSTYLE)
-    _set_window_long(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW)
+    ctypes.set_last_error(0)
+    style = _verifier(_get_window_long(hwnd, GWL_EXSTYLE), _nom_lire, zero_est_valide=True)
+    ctypes.set_last_error(0)
+    _verifier(
+        _set_window_long(
+            hwnd,
+            GWL_EXSTYLE,
+            style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
+        ),
+        _nom_ecrire,
+        zero_est_valide=True,
+    )
     r, g, b = couleur_cle
     colorref = r | (g << 8) | (b << 16)
-    user32.SetLayeredWindowAttributes(hwnd, colorref, 0, LWA_COLORKEY)
-    user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+    _verifier(
+        user32.SetLayeredWindowAttributes(hwnd, colorref, 0, LWA_COLORKEY),
+        "SetLayeredWindowAttributes",
+    )
+    _verifier(
+        user32.SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        ),
+        "SetWindowPos",
+    )
 
 
 def position_souris():
     pt = POINT()
-    user32.GetCursorPos(ctypes.byref(pt))
+    _verifier(user32.GetCursorPos(ctypes.byref(pt)), "GetCursorPos")
     return pt.x, pt.y
 
 
 def fixer_position_souris(x, y):
-    user32.SetCursorPos(int(x), int(y))
+    _verifier(user32.SetCursorPos(int(x), int(y)), "SetCursorPos")
 
 
 def echap_presse():
@@ -183,17 +257,29 @@ def appliquer_curseur_pixels(pixels_bgra, largeur, hauteur, hotspot=(0, 0)):
     """Remplace les curseurs système courants par un bitmap BGRA prémultiplié top-down."""
     _marquer_modifie()
     for ocr in OCR_REMPLACES:
-        hbm_couleur = gdi32.CreateBitmap(largeur, hauteur, 1, 32, pixels_bgra)
-        hbm_masque = gdi32.CreateBitmap(largeur, hauteur, 1, 1, None)
-        info = ICONINFO(False, hotspot[0], hotspot[1], hbm_masque, hbm_couleur)
-        hcur = user32.CreateIconIndirect(ctypes.byref(info))
-        gdi32.DeleteObject(hbm_couleur)
-        gdi32.DeleteObject(hbm_masque)
-        if not hcur:
-            raise ctypes.WinError(ctypes.get_last_error())
-        # SetSystemCursor détruit le handle qu'on lui donne : un par forme.
-        if not user32.SetSystemCursor(hcur, ocr):
-            raise ctypes.WinError(ctypes.get_last_error())
+        hbm_couleur = None
+        hbm_masque = None
+        try:
+            hbm_couleur = _verifier(
+                gdi32.CreateBitmap(largeur, hauteur, 1, 32, pixels_bgra),
+                "CreateBitmap (couleur)",
+            )
+            hbm_masque = _verifier(
+                gdi32.CreateBitmap(largeur, hauteur, 1, 1, None),
+                "CreateBitmap (masque)",
+            )
+            info = ICONINFO(False, hotspot[0], hotspot[1], hbm_masque, hbm_couleur)
+            hcur = _verifier(
+                user32.CreateIconIndirect(ctypes.byref(info)),
+                "CreateIconIndirect",
+            )
+            # SetSystemCursor détruit le handle qu'on lui donne : un par forme.
+            _verifier(user32.SetSystemCursor(hcur, ocr), "SetSystemCursor")
+        finally:
+            if hbm_couleur:
+                _liberer(gdi32.DeleteObject, "DeleteObject (couleur)", hbm_couleur)
+            if hbm_masque:
+                _liberer(gdi32.DeleteObject, "DeleteObject (masque)", hbm_masque)
 
 
 def appliquer_curseur_invisible():
@@ -202,16 +288,21 @@ def appliquer_curseur_invisible():
     octets = taille * taille // 8
     _marquer_modifie()
     for ocr in OCR_REMPLACES:
-        hcur = user32.CreateCursor(None, 0, 0, taille, taille, b"\xff" * octets, b"\x00" * octets)
-        if not hcur:
-            raise ctypes.WinError(ctypes.get_last_error())
-        if not user32.SetSystemCursor(hcur, ocr):
-            raise ctypes.WinError(ctypes.get_last_error())
+        hcur = _verifier(
+            user32.CreateCursor(
+                None, 0, 0, taille, taille, b"\xff" * octets, b"\x00" * octets
+            ),
+            "CreateCursor",
+        )
+        _verifier(user32.SetSystemCursor(hcur, ocr), "SetSystemCursor")
 
 
 def restaurer_curseurs():
     """Restaure tous les curseurs Windows par défaut."""
-    user32.SystemParametersInfoW(SPI_SETCURSORS, 0, None, 0)
+    _verifier(
+        user32.SystemParametersInfoW(SPI_SETCURSORS, 0, None, 0),
+        "SystemParametersInfoW",
+    )
 
 
 def capturer_curseur(chemin, taille=96, fond=(24, 24, 32)):
@@ -220,32 +311,51 @@ def capturer_curseur(chemin, taille=96, fond=(24, 24, 32)):
 
     ci = CURSORINFO()
     ci.cbSize = ctypes.sizeof(CURSORINFO)
-    user32.GetCursorInfo(ctypes.byref(ci))
+    _verifier(user32.GetCursorInfo(ctypes.byref(ci)), "GetCursorInfo")
 
-    hdc_ecran = user32.GetDC(None)
-    hdc = gdi32.CreateCompatibleDC(hdc_ecran)
-    bmi = BITMAPINFO()
-    bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-    bmi.bmiHeader.biWidth = taille
-    bmi.bmiHeader.biHeight = -taille  # top-down
-    bmi.bmiHeader.biPlanes = 1
-    bmi.bmiHeader.biBitCount = 32
-    bmi.bmiHeader.biCompression = BI_RGB
-    bits = ctypes.c_void_p()
-    hbm = gdi32.CreateDIBSection(hdc, ctypes.byref(bmi), DIB_RGB_COLORS, ctypes.byref(bits), None, 0)
-    ancien = gdi32.SelectObject(hdc, hbm)
+    hdc_ecran = None
+    hdc = None
+    hbm = None
+    ancien = None
+    try:
+        hdc_ecran = _verifier(user32.GetDC(None), "GetDC")
+        hdc = _verifier(gdi32.CreateCompatibleDC(hdc_ecran), "CreateCompatibleDC")
+        bmi = BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = taille
+        bmi.bmiHeader.biHeight = -taille  # top-down
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = BI_RGB
+        bits = ctypes.c_void_p()
+        hbm = _verifier(
+            gdi32.CreateDIBSection(
+                hdc, ctypes.byref(bmi), DIB_RGB_COLORS, ctypes.byref(bits), None, 0
+            ),
+            "CreateDIBSection",
+        )
+        if not bits.value:
+            raise RuntimeError("CreateDIBSection n'a fourni aucun pointeur de pixels.")
+        ancien = _verifier(gdi32.SelectObject(hdc, hbm), "SelectObject")
 
-    b, g, r = fond[2], fond[1], fond[0]
-    rangee = bytes((b, g, r, 255)) * taille
-    ctypes.memmove(bits, rangee * taille, taille * taille * 4)
-    if ci.flags & CURSOR_SHOWING and ci.hCursor:
-        user32.DrawIconEx(hdc, 8, 8, ci.hCursor, 0, 0, 0, None, DI_NORMAL)
+        b, g, r = fond[2], fond[1], fond[0]
+        rangee = bytes((b, g, r, 255)) * taille
+        ctypes.memmove(bits, rangee * taille, taille * taille * 4)
+        if ci.flags & CURSOR_SHOWING and ci.hCursor:
+            _verifier(
+                user32.DrawIconEx(hdc, 8, 8, ci.hCursor, 0, 0, 0, None, DI_NORMAL),
+                "DrawIconEx",
+            )
 
-    donnees = ctypes.string_at(bits, taille * taille * 4)
-    img = Image.frombuffer("RGB", (taille, taille), donnees, "raw", "BGRX", 0, 1)
-    img.save(chemin)
-
-    gdi32.SelectObject(hdc, ancien)
-    gdi32.DeleteObject(hbm)
-    gdi32.DeleteDC(hdc)
-    user32.ReleaseDC(None, hdc_ecran)
+        donnees = ctypes.string_at(bits, taille * taille * 4)
+        img = Image.frombuffer("RGB", (taille, taille), donnees, "raw", "BGRX", 0, 1)
+        img.save(chemin)
+    finally:
+        if hdc and ancien:
+            _liberer(gdi32.SelectObject, "SelectObject (restauration)", hdc, ancien)
+        if hbm:
+            _liberer(gdi32.DeleteObject, "DeleteObject", hbm)
+        if hdc:
+            _liberer(gdi32.DeleteDC, "DeleteDC", hdc)
+        if hdc_ecran:
+            _liberer(user32.ReleaseDC, "ReleaseDC", None, hdc_ecran)

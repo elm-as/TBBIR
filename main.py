@@ -260,18 +260,36 @@ def journal(t, message):
         print(f"[{t:6.2f}] {message}", flush=True)
 
 
+def charger_frame(i):
+    chemin = DOSSIER / "assets" / f"root_{i}.png"
+    if not chemin.is_file():
+        raise FileNotFoundError(f"Image manquante : {chemin}")
+    try:
+        return pygame.image.load(chemin).convert_alpha()
+    except pygame.error as erreur:
+        raise RuntimeError(f"Impossible de charger l'image {chemin}.") from erreur
+
+
+def capturer_test(chemin):
+    try:
+        wc.capturer_curseur(chemin)
+    except Exception as erreur:
+        print(f"Avertissement : capture du curseur impossible ({chemin}) : {erreur}", file=sys.stderr)
+
+
 def principal():
     pygame.init()
     info = pygame.display.Info()
     largeur, hauteur = info.current_w, info.current_h
     ecran = pygame.display.set_mode((largeur, hauteur), pygame.NOFRAME)
     pygame.display.set_caption("Root")
-    wc.rendre_overlay(pygame.display.get_wm_info()["window"], COULEUR_CLE)
+    try:
+        hwnd = pygame.display.get_wm_info()["window"]
+    except KeyError as erreur:
+        raise RuntimeError("L'overlay nécessite le pilote vidéo Windows.") from erreur
+    wc.rendre_overlay(hwnd, COULEUR_CLE)
 
-    frames_d = [
-        pygame.image.load(DOSSIER / "assets" / f"root_{i}.png").convert_alpha()
-        for i in range(1, 9)
-    ]
+    frames_d = [charger_frame(i) for i in range(1, 9)]
     frames_g = [pygame.transform.flip(f, True, False) for f in frames_d]
 
     zone = ecran.get_rect()
@@ -290,7 +308,7 @@ def principal():
 
     if TEST:
         DOSSIER_TEST.mkdir(parents=True, exist_ok=True)
-        wc.capturer_curseur(DOSSIER_TEST / "00_entier.png")
+        capturer_test(DOSSIER_TEST / "00_entier.png")
         journal(t, "état → CHASSE")
 
     wc.echap_presse()  # purge un appui Échap antérieur au lancement
@@ -343,7 +361,7 @@ def principal():
                     prochaine_morsure = INTERVALLE_MORSURE
                     journal(t, f"morsure n°{morsures} ({n} cellules){' — curseur englouti !' if fini else ''}")
                     if TEST:
-                        wc.capturer_curseur(DOSSIER_TEST / f"{morsures:02d}_morsure.png")
+                        capturer_test(DOSSIER_TEST / f"{morsures:02d}_morsure.png")
                     if fini:
                         etat = "VICTOIRE"
                         chrono = 0.0
@@ -377,7 +395,7 @@ def principal():
                 etat = "CHASSE"
                 journal(t, f"réapparition (cycle {cycles}) → CHASSE")
                 if TEST:
-                    wc.capturer_curseur(DOSSIER_TEST / "99_restaure.png")
+                    capturer_test(DOSSIER_TEST / "99_restaure.png")
                     fin_test = t + 1.0
 
         root.maj(dt)
@@ -397,7 +415,20 @@ def principal():
 
 
 if __name__ == "__main__":
+    erreur_principale = None
     try:
         principal()
+    except BaseException as erreur:
+        erreur_principale = erreur
+        raise
     finally:
-        wc.restaurer_curseurs()
+        try:
+            wc.restaurer_curseurs()
+        except Exception as erreur:
+            print(
+                f"Échec de la restauration des curseurs : {erreur}. "
+                "Lancez « py restaure_curseur.py ».",
+                file=sys.stderr,
+            )
+            if erreur_principale is None:
+                raise
